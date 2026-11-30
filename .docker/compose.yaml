@@ -1,0 +1,113 @@
+name: menu-api
+services:
+  mongo:
+    image: mongo:8.0
+    command: [mongod, --replSet, rs0, --bind_ip_all]
+    volumes:
+      - mongo-data:/data/db
+    healthcheck:
+      test: [CMD, mongosh, --quiet, 'mongodb://localhost:27017/admin?directConnection=true', --eval, 'db.adminCommand({ ping: 1 }).ok === 1 || quit(1)']
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  mongo-init:
+    build:
+      context: ..
+      dockerfile: .docker/Dockerfile
+      target: mongo-init
+    depends_on:
+      mongo:
+        condition: service_healthy
+    command: [mongosh, --quiet, 'mongodb://mongo:27017/admin?directConnection=true', --file, /init-mongo.js]
+
+  api:
+    build:
+      context: ..
+      dockerfile: .docker/Dockerfile
+      target: runtime
+    depends_on:
+      mongo-init:
+        condition: service_completed_successfully
+    environment:
+      MONGO_URL: mongodb://mongo:27017/menu?replicaSet=rs0
+      MONGO_MAX_POOL_SIZE: ${MONGO_MAX_POOL_SIZE:-50}
+      MAX_MENU_DEPTH: ${MAX_MENU_DEPTH:-256}
+      RATE_LIMIT_WINDOW_MS: ${RATE_LIMIT_WINDOW_MS:-60000}
+      RATE_LIMIT_MAX: ${RATE_LIMIT_MAX:-120}
+      TRUST_PROXY: ${TRUST_PROXY:-}
+      DD_AGENT_HOST: ${DD_AGENT_HOST:-}
+      DD_ENV: ${DD_ENV:-local}
+    ports:
+      - '127.0.0.1:${API_PORT:-8000}:8000'
+    healthcheck:
+      test: [CMD, node, -e, "fetch('http://127.0.0.1:8000/health/ready').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  swagger:
+    profiles: [docs]
+    image: docker.swagger.io/swaggerapi/swagger-ui:v5.36.0
+    depends_on:
+      api:
+        condition: service_healthy
+    environment:
+      SWAGGER_JSON_URL: /openapi.yaml
+      VALIDATOR_URL: 'none'
+    ports:
+      - '127.0.0.1:${SWAGGER_PORT:-8080}:8080'
+    volumes:
+      - ../docs/openapi.yaml:/usr/share/nginx/html/openapi.yaml:ro
+      - ./swagger.conf.template:/etc/nginx/templates/default.conf.template:ro
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, 'http://127.0.0.1:8080/openapi.yaml']
+      interval: 3s
+      timeout: 2s
+      retries: 10
+
+  datadog:
+    profiles: [datadog]
+    image: registry.datadoghq.com/agent:7
+    environment:
+      DD_API_KEY: ${DD_API_KEY:-}
+      DD_SITE: ${DD_SITE:-datadoghq.com}
+      DD_HOSTNAME: ${DD_HOSTNAME:-${COMPOSE_PROJECT_NAME:-menu-api}}
+      DD_INFRASTRUCTURE_MODE: 'none'
+      DD_DOGSTATSD_NON_LOCAL_TRAFFIC: 'true'
+      DD_APM_ENABLED: 'false'
+      DD_LOGS_ENABLED: 'false'
+    restart: unless-stopped
+
+  tests:
+    profiles: [test]
+    build:
+      context: ..
+      dockerfile: .docker/Dockerfile
+      target: test
+    depends_on:
+      api:
+        condition: service_healthy
+    environment:
+      TEST_MONGO_URL: mongodb://mongo:27017/menu?replicaSet=rs0
+      BASE_URL: http://api:8000
+
+  k6:
+    profiles: [load]
+    build:
+      context: ..
+      dockerfile: .docker/Dockerfile
+      target: k6
+    depends_on:
+      api:
+        condition: service_healthy
+    environment:
+      BASE_URL: http://api:8000
+      VUS: ${VUS:-}
+      RAMP_DURATION: ${RAMP_DURATION:-}
+      HOLD_DURATION: ${HOLD_DURATION:-}
+    command: [run, /scripts/menu.js]
+
+volumes:
+  mongo-data:

@@ -1,0 +1,37 @@
+#!/usr/bin/env sh
+set -eu
+cd "$(dirname "$0")"
+
+compose_env_file=.env
+compose() {
+    if [ -f "$compose_env_file" ]; then
+        set -- --env-file "$compose_env_file" "$@"
+    fi
+    docker compose -f .docker/compose.yaml "$@"
+}
+
+case "${1:-up}" in
+    up) compose up --build --detach --wait ;;
+    docs) compose --profile docs up --build --detach --wait ;;
+    test|load)
+        compose_env_file=.env.example
+        COMPOSE_PROJECT_NAME="menu-api-$1-$$"
+        API_PORT=0
+        COMPOSE_PROFILES=
+        DD_AGENT_HOST=
+        export COMPOSE_PROJECT_NAME API_PORT COMPOSE_PROFILES DD_AGENT_HOST
+        trap 'compose --profile "$1" down --volumes --rmi local' EXIT
+        trap 'exit 130' INT
+        trap 'exit 143' TERM
+        runner=tests
+        if [ "$1" = load ]; then
+            runner=k6
+            RATE_LIMIT_MAX="${RATE_LIMIT_MAX:-1000000}"
+            export RATE_LIMIT_MAX
+        fi
+        compose up --build --detach --wait && compose run --no-deps --rm --build "$runner"
+        ;;
+    logs) compose logs --follow api ;;
+    down) compose --profile datadog --profile docs down --remove-orphans ;;
+    *) echo 'Uso: ./make-docker [up|docs|test|load|logs|down]' >&2; exit 2 ;;
+esac

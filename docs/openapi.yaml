@@ -1,0 +1,311 @@
+openapi: 3.0.4
+info:
+  title: API de menus
+  version: 1.0.0
+  description: API HTTP para listar e administrar menus hierárquicos.
+servers:
+  - url: /
+tags:
+  - name: Menus
+  - name: Saúde
+paths:
+  /api/v1/menu:
+    get:
+      tags: [Menus]
+      summary: Lista a árvore de menus
+      operationId: listMenus
+      description: |
+        Sem parâmetros, retorna a árvore inteira. Na paginação, cada raiz vem com todos os seus descendentes.
+        Alterações entre a leitura das raízes e a dos descendentes podem aparecer na resposta.
+        Os irmãos aparecem em ordem crescente de ID. O teto por resposta é de 10.000 itens, somando raízes e descendentes.
+        A profundidade padrão é de 256 níveis, contando a raiz como nível 1. O servidor pode alterar o limite por MAX_MENU_DEPTH.
+      parameters:
+        - name: limit
+          in: query
+          description: Quantidade máxima de raízes na página.
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+        - name: cursor
+          in: query
+          description: ID da última raiz da página anterior. Um cursor sem `limit` usa 25 raízes.
+          schema:
+            $ref: '#/components/schemas/MenuId'
+      responses:
+        '200':
+          description: Lista de raízes com suas subárvores.
+          headers:
+            Link:
+              description: URL relativa da próxima página, presente quando houver mais raízes.
+              schema:
+                type: string
+              example: '<?limit=10&cursor=42>; rel="next"'
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/MenuItem'
+              example:
+                - id: '42'
+                  name: Informática
+                  submenus:
+                    - id: '43'
+                      name: Cabos
+        '400': { $ref: '#/components/responses/InvalidRequest' }
+        '409':
+          description: O resultado excede 10.000 itens ou inclui uma árvore acima do limite de profundidade configurado.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                quantidade:
+                  value:
+                    error:
+                      code: MENU_RESULT_TOO_LARGE
+                      message: O resultado excede 10.000 itens. Use a paginação ou reduza o limite de raízes.
+                profundidade:
+                  $ref: '#/components/examples/MenuDepthLimitExceeded'
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '503': { $ref: '#/components/responses/DatabaseUnavailable' }
+    post:
+      tags: [Menus]
+      summary: Cria um menu ou submenu
+      operationId: createMenu
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateMenu'
+            examples:
+              raiz:
+                summary: Menu raiz
+                value: { name: Informática }
+              submenu:
+                summary: Submenu de uma raiz existente
+                value: { name: Cabos, relatedId: '42' }
+      responses:
+        '201':
+          description: Menu criado.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MenuIdResponse'
+              example: { id: '42' }
+        '400': { $ref: '#/components/responses/InvalidRequest' }
+        '404':
+          description: Item pai inexistente (`PARENT_NOT_FOUND`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: Nome duplicado (`NAME_ALREADY_EXISTS`) ou novo submenu além do limite de profundidade configurado.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                nome:
+                  value:
+                    error:
+                      code: NAME_ALREADY_EXISTS
+                      message: Já existe um item com esse nome
+                profundidade:
+                  $ref: '#/components/examples/MenuDepthLimitExceeded'
+        '413': { $ref: '#/components/responses/PayloadTooLarge' }
+        '415': { $ref: '#/components/responses/UnsupportedBody' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '503': { $ref: '#/components/responses/DatabaseUnavailable' }
+  /api/v1/menu/{id}:
+    delete:
+      tags: [Menus]
+      summary: Exclui um menu e todos os seus descendentes
+      operationId: deleteMenu
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            $ref: '#/components/schemas/MenuId'
+          example: '42'
+      responses:
+        '200':
+          description: Menu excluído.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MenuIdResponse'
+              example: { id: '42' }
+        '400': { $ref: '#/components/responses/InvalidRequest' }
+        '404':
+          description: Item inexistente (`MENU_NOT_FOUND`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '503': { $ref: '#/components/responses/DatabaseUnavailable' }
+  /health/live:
+    get:
+      tags: [Saúde]
+      summary: Verifica se o processo HTTP responde
+      operationId: checkLiveness
+      responses:
+        '200': { $ref: '#/components/responses/Healthy' }
+        '400': { $ref: '#/components/responses/InvalidRequest' }
+  /health/ready:
+    get:
+      tags: [Saúde]
+      summary: Verifica se o MongoDB está disponível
+      operationId: checkReadiness
+      responses:
+        '200': { $ref: '#/components/responses/Healthy' }
+        '400': { $ref: '#/components/responses/InvalidRequest' }
+        '503': { $ref: '#/components/responses/DatabaseUnavailable' }
+components:
+  examples:
+    MenuDepthLimitExceeded:
+      summary: Exemplo com o limite padrão de 256 níveis
+      value:
+        error:
+          code: MENU_DEPTH_LIMIT_EXCEEDED
+          message: A árvore de menus excede o limite de 256 níveis
+  schemas:
+    MenuId:
+      type: string
+      pattern: '^[1-9][0-9]{0,15}$'
+      description: Representação decimal de um inteiro positivo de até 9007199254740991.
+    CreateMenu:
+      type: object
+      required: [name]
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          minLength: 1
+          description: Nome único em toda a árvore, com 1 a 120 caracteres após remover espaços das extremidades. A comparação distingue maiúsculas de minúsculas.
+        relatedId:
+          description: ID do item pai. Omita para criar uma raiz.
+          oneOf:
+            - $ref: '#/components/schemas/MenuId'
+            - type: integer
+              minimum: 1
+              maximum: 9007199254740991
+    MenuIdResponse:
+      type: object
+      required: [id]
+      properties:
+        id:
+          $ref: '#/components/schemas/MenuId'
+    MenuItem:
+      type: object
+      required: [id, name]
+      properties:
+        id:
+          $ref: '#/components/schemas/MenuId'
+        name:
+          type: string
+        submenus:
+          type: array
+          description: Filhos do item. O campo é omitido nas folhas.
+          items:
+            $ref: '#/components/schemas/MenuItem'
+    ErrorResponse:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+            message:
+              type: string
+            details:
+              type: array
+              items:
+                type: object
+                required: [field, message]
+                properties:
+                  field:
+                    type: string
+                  message:
+                    type: string
+  responses:
+    Healthy:
+      description: Verificação concluída com sucesso.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [status]
+            properties:
+              status:
+                type: string
+                enum: [ok]
+          example: { status: ok }
+    InvalidRequest:
+      description: Parâmetros ou corpo inválidos (`INVALID_REQUEST` ou `INVALID_JSON`).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            error:
+              code: INVALID_REQUEST
+              message: Requisição inválida
+    PayloadTooLarge:
+      description: Corpo da requisição excede 16 KB (`PAYLOAD_TOO_LARGE`).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    UnsupportedBody:
+      description: Tipo de mídia ou codificação do corpo não suportados (`UNSUPPORTED_BODY`).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    RateLimited:
+      description: Limite de requisições por IP excedido (`RATE_LIMIT_EXCEEDED`). O contador é mantido em memória durante a execução da instância da API.
+      headers:
+        Retry-After:
+          description: Segundos até tentar novamente.
+          schema:
+            type: integer
+        RateLimit:
+          description: Cota restante e tempo até o fim da janela.
+          schema:
+            type: string
+        RateLimit-Policy:
+          description: Cota e duração da janela configuradas.
+          schema:
+            type: string
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            error:
+              code: RATE_LIMIT_EXCEEDED
+              message: Limite de requisições excedido
+    InternalError:
+      description: Erro interno da API (`INTERNAL_ERROR`).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    DatabaseUnavailable:
+      description: MongoDB indisponível (`DATABASE_UNAVAILABLE`).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
